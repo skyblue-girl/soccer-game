@@ -1,109 +1,126 @@
-// Sunset Strikers — keyboard and mouse. Reads the keys and the pointer, and hands
-// the world one clean input object per step: a move direction, a sprint flag, and
-// pass / shoot as one-shot actions (a held key does not repeat them).
-export const ACTION_NONE = 0;
-export const ACTION_CONFIRM = 1;
-export const ACTION_PAUSE = 2;
+// Sunset Strikers — keyboard and mouse. Pass and shoot are one-shot actions:
+// they fire once per press, not once per frame the key is held.
 
-const KEY_DIRECTIONS = {
-  ArrowUp: { x: 0, y: -1 },
+const KEY_DIRS = {
   KeyW: { x: 0, y: -1 },
-  ArrowDown: { x: 0, y: 1 },
+  ArrowUp: { x: 0, y: -1 },
   KeyS: { x: 0, y: 1 },
-  ArrowLeft: { x: -1, y: 0 },
+  ArrowDown: { x: 0, y: 1 },
   KeyA: { x: -1, y: 0 },
-  ArrowRight: { x: 1, y: 0 },
+  ArrowLeft: { x: -1, y: 0 },
   KeyD: { x: 1, y: 0 },
+  ArrowRight: { x: 1, y: 0 },
 };
 
-export function createInput(canvas) {
+export function createInput(canvas, hooks) {
   const keys = new Set();
+  const pointer = { x: 0, y: 0, inside: false };
   let passQueued = false;
   let shootQueued = false;
-  let aim = null;
-  let actions = ACTION_NONE;
+  let shootAim = null;
+  let pauseQueued = false;
+  let enterQueued = false;
 
-  function canvasPoint(clientX, clientY) {
+  function toGame(e) {
     const rect = canvas.getBoundingClientRect();
-    return {
-      x: ((clientX - rect.left) / rect.width) * canvas.width,
-      y: ((clientY - rect.top) / rect.height) * canvas.height,
-    };
+    const sx = canvas.width / Math.max(1, rect.width);
+    const sy = canvas.height / Math.max(1, rect.height);
+    return { x: (e.clientX - rect.left) * sx, y: (e.clientY - rect.top) * sy };
   }
 
-  function onKeyDown(event) {
-    if (event.repeat) return;
-    keys.add(event.code);
-    if (event.code === 'Space' || event.code === 'KeyJ') {
-      passQueued = true;
-      event.preventDefault();
-    } else if (event.code === 'KeyK') {
+  function onKeyDown(e) {
+    if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+    if (e.repeat) return;
+    keys.add(e.code);
+    if (e.code === 'Space') passQueued = true;
+    if (e.code === 'KeyK') {
       shootQueued = true;
-      aim = null;
-    } else if (event.code === 'Enter') {
-      actions |= ACTION_CONFIRM;
-    } else if (event.code === 'KeyP' || event.code === 'Escape') {
-      actions |= ACTION_PAUSE;
+      shootAim = null;
     }
-    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(event.code)) {
-      event.preventDefault();
-    }
+    if (e.code === 'KeyP') pauseQueued = true;
+    if (e.code === 'Enter') enterQueued = true;
   }
 
-  function onKeyUp(event) {
-    keys.delete(event.code);
+  function onKeyUp(e) {
+    keys.delete(e.code);
   }
 
-  function onMouseDown(event) {
-    aim = canvasPoint(event.clientX, event.clientY);
+  function onMouseMove(e) {
+    const p = toGame(e);
+    pointer.x = p.x;
+    pointer.y = p.y;
+    pointer.inside = true;
+  }
+
+  function onMouseDown(e) {
+    const p = toGame(e);
+    pointer.x = p.x;
+    pointer.y = p.y;
+    pointer.inside = true;
+    // A click shoots toward the pointer.
     shootQueued = true;
+    shootAim = { x: p.x, y: p.y };
+    if (hooks && hooks.onClick) hooks.onClick(p);
   }
 
-  function onMouseMove(event) {
-    aim = canvasPoint(event.clientX, event.clientY);
+  function onBlur() {
+    keys.clear();
   }
 
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', onKeyUp);
-  canvas.addEventListener('mousedown', onMouseDown);
+  window.addEventListener('blur', onBlur);
   canvas.addEventListener('mousemove', onMouseMove);
+  canvas.addEventListener('mousedown', onMouseDown);
 
-  /** The move direction right now, normalised (zero when no key is held). */
-  function direction() {
-    let x = 0;
-    let y = 0;
-    for (const code of keys) {
-      const d = KEY_DIRECTIONS[code];
-      if (d) {
-        x += d.x;
-        y += d.y;
+  return {
+    pointer,
+    // The movement + action input for this frame. One-shot flags are
+    // consumed here, so holding Space does not pass every frame.
+    read() {
+      let x = 0;
+      let y = 0;
+      for (const code of keys) {
+        const d = KEY_DIRS[code];
+        if (d) {
+          x += d.x;
+          y += d.y;
+        }
       }
-    }
-    const length = Math.hypot(x, y);
-    if (length === 0) return { x: 0, y: 0 };
-    return { x: x / length, y: y / length };
-  }
-
-  /** One step's input; pass / shoot are consumed here, so a tap fires once. */
-  function takeStepInput() {
-    const stepInput = {
-      direction: direction(),
-      sprint: keys.has('ShiftLeft') || keys.has('ShiftRight'),
-      pass: passQueued,
-      shoot: shootQueued,
-      aim,
-    };
-    passQueued = false;
-    shootQueued = false;
-    return stepInput;
-  }
-
-  /** Confirm / pause presses since the last call, as action bits. */
-  function takeActions() {
-    const taken = actions;
-    actions = ACTION_NONE;
-    return taken;
-  }
-
-  return { direction, takeStepInput, takeActions };
+      const len = Math.hypot(x, y);
+      if (len > 0) {
+        x /= len;
+        y /= len;
+      }
+      const out = {
+        direction: { x, y },
+        sprint: keys.has('ShiftLeft') || keys.has('ShiftRight'),
+        pass: passQueued,
+        shoot: shootQueued,
+        aim: shootAim,
+      };
+      passQueued = false;
+      shootQueued = false;
+      shootAim = null;
+      return out;
+    },
+    // Edge-triggered UI keys, consumed by the caller.
+    consumePause() {
+      const v = pauseQueued;
+      pauseQueued = false;
+      return v;
+    },
+    consumeEnter() {
+      const v = enterQueued;
+      enterQueued = false;
+      return v;
+    },
+    destroy() {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+      canvas.removeEventListener('mousemove', onMouseMove);
+      canvas.removeEventListener('mousedown', onMouseDown);
+    },
+  };
 }
